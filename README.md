@@ -3,7 +3,7 @@
 A Clever Cloud **Linux** application in **task** mode that:
 
 1. dumps the linked PostgreSQL add-on (Keycloak database) with [Greenmask](https://greenmask.io), transforming rows **on the fly** (no clear-text data written to disk);
-2. uploads the result to the linked **Cellar** add-on with `s3cmd` and applies a retention policy.
+2. uploads the result to the linked **Cellar** add-on with `s3cmd`.
 
 Then the instance stops. Everything is configured with environment variables.
 
@@ -67,16 +67,8 @@ That application needs `CLEVER_TOKEN`, `CLEVER_SECRET` and `TASK_APP_ID`. `CC_RU
 | `SRC_URI` | `$POSTGRESQL_ADDON_URI` | Source database. **Recommended**: the URI of a read-only user (Greenmask only reads). |
 | `KC_SCHEMA` | `public` | Keycloak schema |
 | `CELLAR_PREFIX` | `keycloak-anon` | Prefix (folder) in the bucket |
-| `UPLOAD_FORMAT` | `tar` | `tar`: one `.tar` object per dump. `dir`: Greenmask directory as-is (restorable with Greenmask's own S3 storage). `sql`: plain SQL script (`.sql.gz`), loadable with `psql`; needs `pg_restore` on the instance. |
-| `SQL_GZIP` | `true` | With `UPLOAD_FORMAT=sql`: gzip the script (`false` = plain `.sql`) |
-| `RETENTION` | `7` | Number of dumps kept in the prefix (`0` = keep all) |
-| `ATTR_KEEP` | `locale,is_temporary_admin,terms_and_conditions` | User attributes kept in clear (allow-list, comma-separated). All others are masked. |
-| `KEEP_EVENTS` | `false` | `true`: export user/admin events (IP, details and representations are masked) |
-| `GREENMASK_JOBS` | `2` | Parallel pg_dump jobs |
+| `UPLOAD_FORMAT` | `tar` | `tar`: Greenmask dump (pg_dump directory format) in one `.tar` object. `sql`: gzipped plain SQL script (`.sql.gz`), loadable with `psql`; needs `pg_restore` on the instance. |
 | `PG_BIN_PATH` | directory of `pg_dump` in `PATH` | Location of `pg_dump` (and `pg_restore` for `UPLOAD_FORMAT=sql`) |
-| `GREENMASK_BIN` | from `PATH` / mise | Greenmask binary |
-| `WORK_DIR` | `$TMPDIR` or `/tmp` | Working directory (the dump is written here before upload) |
-| `LOG_LEVEL` | `info` | Greenmask log level (`debug`, `info`, `warn`) |
 
 > ⚠️ Greenmask maps environment variables onto its configuration keys. Never define a variable named `DUMP`, `RESTORE`, `STORAGE`, `LOG`, `COMMON` or `VALIDATE`: it would replace a whole configuration section. `run.sh` refuses to start if one is set.
 
@@ -85,7 +77,6 @@ That application needs `CLEVER_TOKEN`, `CLEVER_SECRET` and `TASK_APP_ID`. `CC_RU
 ```
 s3://<bucket>/keycloak-anon/
 ├── keycloak-anon-20261217T030000Z-1797542979689.tar         # UPLOAD_FORMAT=tar
-├── keycloak-anon-20261218T030000Z-1797629381304/            # UPLOAD_FORMAT=dir
 └── keycloak-anon-20261219T030000Z-1797715781912.sql.gz      # UPLOAD_FORMAT=sql
 ```
 
@@ -95,22 +86,33 @@ A `.sql.gz` dump loads into an **empty** database (it does not contain `CREATE S
 gunzip -c keycloak-anon-….sql.gz | psql -v ON_ERROR_STOP=1 "$DEV_URI"
 ```
 
-Names start with a UTC timestamp. Retention keeps the `RETENTION` most recent ones.
+Names start with a UTC timestamp. Old dumps are never deleted: clean up the bucket yourself.
 
 ## What is anonymized
 
 - **Users**: deterministic pseudonyms `user_<hash>` and `user_<hash>@example.invalid`, plus fake first and last names. Service accounts keep their name.
-- **User attributes**: allow-list (`ATTR_KEEP`).
+- **User attributes**: allow-list (`locale`, `is_temporary_admin`, `terms_and_conditions`), all others are masked. Edit the list in `greenmask.yml` (`&attr_masked`).
 - **Passwords**: replaced by the hash of `anonymized`. OTP and WebAuthn are deleted.
 - **Federated identities**: hashed, tokens emptied.
 - **Realm keys**: removed. Keycloak regenerates them on first use.
 - **Secrets**: client (`anonymized-client-secret`), IdP, SMTP and LDAP secrets are replaced.
-- **Runtime data**: sessions, revoked tokens and JGroups data are never exported.
+- **Runtime data**: sessions, revoked tokens, JGroups data, and user and admin events are never exported.
 
 **Not changed**: UUIDs, and group, organization and client names.
 
 **Not exported**: the rows of extension tables such as PostGIS's `spatial_ref_sys` (often installed in `public` on managed PostgreSQL). The dump does not recreate the extension, so loading those rows would fail with `relation "public.spatial_ref_sys" does not exist`.
 
+## Admin access after loading a dump
+
+Master realm admins are pseudonymized like every other user, so the original admin accounts no longer exist under their real names. After loading a dump, create a temporary admin with Keycloak's [bootstrap admin recovery](https://www.keycloak.org/server/bootstrap-admin-recovery), on the database that holds the dump:
+
+```bash
+export KC_BOOTSTRAP_ADMIN_PASSWORD='<password>'
+kc.sh bootstrap-admin user --username tmp-admin --password:env KC_BOOTSTRAP_ADMIN_PASSWORD
+```
+
+Run it with the same database settings as the server (`--db-url`, `KC_DB_*`…). Add `--optimized` if the server image is already built. Delete the temporary admin once a permanent one exists. Pseudonymized master admins can also still log in with the password `anonymized`, if their pseudonym is known.
+
 ## Before the first production run
 
-Clever Cloud's documentation does not say whether `pg_dump` is installed on Linux instances, nor which version. `run.sh` checks this at startup and stops with an explicit message if `pg_dump` is missing. When `psql` is available, it also checks that `pg_dump` is not older than the server. If needed, install the client tools yourself and set `PG_BIN_PATH`.
+Clever Cloud's documentation does not say whether `pg_dump` is installed on Linux instances, nor which version. `run.sh` stops with an explicit message if `pg_dump` is missing. `pg_dump` must not be older than the server (pg_dump refuses to run otherwise). If needed, install the client tools yourself and set `PG_BIN_PATH`.

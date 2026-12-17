@@ -1,8 +1,8 @@
 # =============================================================================
 #  Greenmask configuration (tested with v0.3.2) for Keycloak (tested with 26.8)
 #
-#  Do NOT run greenmask with this file directly: run.sh computes the GM_*
-#  variables below from the task's environment variables, then calls greenmask.
+#  Do NOT run greenmask with this file directly: run.sh sets the GM_*
+#  variables below, then calls greenmask.
 #
 #  Greenmask reads the database through pg_dump and transforms rows ON THE FLY:
 #  no clear-text data is written to disk.
@@ -13,7 +13,7 @@ common:
   tmp_dir: "${GM_TMP_DIR}"
 
 log:
-  level: "${GM_LOG_LEVEL:-info}"
+  level: info
   format: text
 
 storage:
@@ -25,7 +25,7 @@ dump:
   pg_dump_options:
     dbname: "${GM_SRC_URI}"
     schema: "${GM_SCHEMA}"
-    jobs: ${GM_JOBS}
+    jobs: 2
     # Runtime data and secrets that must never leave production.
     # (table definitions are kept, only the rows are skipped)
     exclude-table-data:
@@ -39,9 +39,9 @@ dump:
       # reference table is not Keycloak data, and the dump does not recreate
       # the extension, so these rows could not be loaded anyway
       - "*.spatial_ref_sys"
-      # KEEP_EVENTS=true replaces these two with a non-existent table name
-      - "${GM_EXCLUDE_EVENTS}"
-      - "${GM_EXCLUDE_ADMIN_EVENTS}"
+      # user and admin events (IP addresses, details, representations)
+      - "*.event_entity"
+      - "*.admin_event_entity"
 
   transformation:
 
@@ -92,8 +92,8 @@ dump:
       name: "user_attribute"
       transformers: &attr_transformers
         - name: "Hash"
-          # ALLOW-LIST: attributes kept in clear (ATTR_KEEP environment variable)
-          when: &attr_masked '!(record.name in [${GM_ATTR_KEEP_LIST}])'
+          # ALLOW-LIST: attributes kept in clear, all others are masked
+          when: &attr_masked '!(record.name in ["locale", "is_temporary_admin", "terms_and_conditions"])'
           params:
             column: "value"
             function: "sha256"
