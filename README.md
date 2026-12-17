@@ -109,6 +109,8 @@ Names start with a UTC timestamp. Retention keeps the `RETENTION` most recent on
 
 **Not changed**: UUIDs, and group, organization and client names.
 
+**Not exported**: the rows of extension tables such as PostGIS's `spatial_ref_sys` (often installed in `public` on managed PostgreSQL). The dump does not recreate the extension, so loading those rows would fail with `relation "public.spatial_ref_sys" does not exist`.
+
 ## Before the first production run
 
 Clever Cloud's documentation does not say whether `pg_dump` is installed on Linux instances, nor which version. `run.sh` checks this at startup and stops with an explicit message if `pg_dump` is missing. When `psql` is available, it also checks that `pg_dump` is not older than the server. If needed, install the client tools yourself and set `PG_BIN_PATH`.

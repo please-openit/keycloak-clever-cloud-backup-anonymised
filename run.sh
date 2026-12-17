@@ -127,8 +127,20 @@ elif [[ "$UPLOAD_FORMAT" == "sql" ]]; then
   # (pg_restore -n cannot be used: it drops Greenmask's TABLE DATA entries.)
   if is_true "$SQL_GZIP"; then ENTRY="$NAME.sql.gz"; else ENTRY="$NAME.sql"; fi
   log "2/2 upload $S3_BASE/$ENTRY"
-  "$PG_BIN_PATH/pg_restore" -l "$DUMP_PATH" \
-    | grep -vE '^[0-9]+; [0-9]+ [0-9]+ (SCHEMA - |COMMENT - SCHEMA )' > "$WORK/toc.list"
+  # Also removed: data of tables the dump does not create (tables owned by an
+  # extension such as PostGIS's spatial_ref_sys: CREATE EXTENSION is not part
+  # of a single-schema dump, so their COPY would fail on load).
+  "$PG_BIN_PATH/pg_restore" -l "$DUMP_PATH" > "$WORK/toc.full"
+  awk '
+    { l = $0; gsub(/"/, "", l); n = split(l, f, " ") }
+    NR == FNR { if (f[4] == "TABLE" && f[5] != "DATA") tables[f[5] "." f[6]] = 1; next }
+    /^;/                                               { print; next }
+    f[4] == "SCHEMA"  && f[5] == "-"                   { next }
+    f[4] == "COMMENT" && f[5] == "-" && f[6] == "SCHEMA" { next }
+    f[4] == "TABLE"   && f[5] == "DATA" && !((f[6] "." f[7]) in tables) {
+      print "skipping data of " f[6] "." f[7] " (table not in the dump)" > "/dev/stderr"; next }
+    { print }
+  ' "$WORK/toc.full" "$WORK/toc.full" > "$WORK/toc.list"
   RESTORE_ARGS=(-L "$WORK/toc.list" --no-owner --no-privileges)
   if is_true "$SQL_GZIP"; then
     "$PG_BIN_PATH/pg_restore" "${RESTORE_ARGS[@]}" -f - "$DUMP_PATH" | gzip -6 > "$WORK/$ENTRY"

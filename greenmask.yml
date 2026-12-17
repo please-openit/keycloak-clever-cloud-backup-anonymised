@@ -35,6 +35,10 @@ dump:
       - "*.revoked_token"
       - "*.username_login_failure"
       - "*.fed_user_credential"
+      # PostGIS (often installed in "public" on managed PostgreSQL): its
+      # reference table is not Keycloak data, and the dump does not recreate
+      # the extension, so these rows could not be loaded anyway
+      - "*.spatial_ref_sys"
       # KEEP_EVENTS=true replaces these two with a non-existent table name
       - "${GM_EXCLUDE_EVENTS}"
       - "${GM_EXCLUDE_ADMIN_EVENTS}"
