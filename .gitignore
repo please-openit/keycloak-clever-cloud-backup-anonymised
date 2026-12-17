@@ -1,0 +1,4 @@
+dumps/
+*.tar
+.s3cfg
+.env

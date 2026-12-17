@@ -1,0 +1,3 @@
+# Tools installed by Clever Cloud before the build (mise trust && mise install)
+[tools]
+"github:GreenmaskIO/greenmask" = "0.3.2"
