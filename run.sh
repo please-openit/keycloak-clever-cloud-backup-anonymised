@@ -36,7 +36,8 @@ KC_SCHEMA="${KC_SCHEMA:-public}"
 [[ "$KC_SCHEMA" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "KC_SCHEMA: invalid schema name."
 CELLAR_PREFIX="${CELLAR_PREFIX:-keycloak-anon}"; CELLAR_PREFIX="${CELLAR_PREFIX%/}"
 UPLOAD_FORMAT="${UPLOAD_FORMAT:-tar}"
-[[ "$UPLOAD_FORMAT" =~ ^(tar|dir)$ ]] || die "UPLOAD_FORMAT must be 'tar' or 'dir'."
+[[ "$UPLOAD_FORMAT" =~ ^(tar|dir|sql)$ ]] || die "UPLOAD_FORMAT must be 'tar', 'dir' or 'sql'."
+SQL_GZIP="${SQL_GZIP:-true}"
 ATTR_KEEP="${ATTR_KEEP:-locale,is_temporary_admin,terms_and_conditions}"
 [[ "$ATTR_KEEP" =~ ^[A-Za-z0-9_.,-]*$ ]] || die "ATTR_KEEP: forbidden characters."
 RETENTION="${RETENTION:-7}"
@@ -55,6 +56,10 @@ if [[ -z "${PG_BIN_PATH:-}" ]]; then
   PG_BIN_PATH="$(dirname "$(command -v pg_dump)")"
 fi
 [[ -x "$PG_BIN_PATH/pg_dump" ]] || die "pg_dump not found in PG_BIN_PATH=$PG_BIN_PATH."
+if [[ "$UPLOAD_FORMAT" == "sql" ]]; then
+  [[ -x "$PG_BIN_PATH/pg_restore" ]] || die "UPLOAD_FORMAT=sql needs pg_restore (not found in PG_BIN_PATH=$PG_BIN_PATH)."
+  is_true "$SQL_GZIP" && { command -v gzip >/dev/null || die "gzip not found (or set SQL_GZIP=false)."; }
+fi
 PG_DUMP_MAJOR="$("$PG_BIN_PATH/pg_dump" --version | sed -E 's/.* ([0-9]+)(\.[0-9]+)*.*/\1/')"
 
 # --- Work directory and s3cmd configuration (never in the repository) --------
@@ -114,6 +119,26 @@ if [[ "$UPLOAD_FORMAT" == "tar" ]]; then
   tar -C "$GM_DUMP_DIR" -cf "$WORK/$NAME.tar" "$DUMP_ID"
   s3 put "$WORK/$NAME.tar" "$S3_BASE/$NAME.tar" >/dev/null
   ENTRY="$NAME.tar"
+elif [[ "$UPLOAD_FORMAT" == "sql" ]]; then
+  # Greenmask dumps are in pg_dump directory format: pg_restore turns them
+  # into a plain SQL script. The schema's own entries (CREATE SCHEMA, COMMENT ON
+  # SCHEMA) are removed from the TOC so that the script loads into an empty
+  # database: psql -v ON_ERROR_STOP=1 -f dump.sql
+  # (pg_restore -n cannot be used: it drops Greenmask's TABLE DATA entries.)
+  if is_true "$SQL_GZIP"; then ENTRY="$NAME.sql.gz"; else ENTRY="$NAME.sql"; fi
+  log "2/2 upload $S3_BASE/$ENTRY"
+  "$PG_BIN_PATH/pg_restore" -l "$DUMP_PATH" \
+    | grep -vE '^[0-9]+; [0-9]+ [0-9]+ (SCHEMA - |COMMENT - SCHEMA )' > "$WORK/toc.list"
+  RESTORE_ARGS=(-L "$WORK/toc.list" --no-owner --no-privileges)
+  if is_true "$SQL_GZIP"; then
+    "$PG_BIN_PATH/pg_restore" "${RESTORE_ARGS[@]}" -f - "$DUMP_PATH" | gzip -6 > "$WORK/$ENTRY"
+  else
+    "$PG_BIN_PATH/pg_restore" "${RESTORE_ARGS[@]}" -f "$WORK/$ENTRY" "$DUMP_PATH"
+  fi
+  grep -q '^COPY ' < <(if is_true "$SQL_GZIP"; then gzip -dc "$WORK/$ENTRY"; else cat "$WORK/$ENTRY"; fi) \
+    || die "The SQL script contains no data (COPY): refusing to upload it."
+  rm -rf "$DUMP_PATH"   # free disk space before upload
+  s3 put "$WORK/$ENTRY" "$S3_BASE/$ENTRY" >/dev/null
 else
   log "2/2 upload $S3_BASE/$NAME/"
   s3 put --recursive "$DUMP_PATH/" "$S3_BASE/$NAME/" >/dev/null

@@ -67,12 +67,13 @@ That application needs `CLEVER_TOKEN`, `CLEVER_SECRET` and `TASK_APP_ID`. `CC_RU
 | `SRC_URI` | `$POSTGRESQL_ADDON_URI` | Source database. **Recommended**: the URI of a read-only user (Greenmask only reads). |
 | `KC_SCHEMA` | `public` | Keycloak schema |
 | `CELLAR_PREFIX` | `keycloak-anon` | Prefix (folder) in the bucket |
-| `UPLOAD_FORMAT` | `tar` | `tar`: one `.tar` object per dump. `dir`: Greenmask directory as-is (restorable with Greenmask's own S3 storage). |
+| `UPLOAD_FORMAT` | `tar` | `tar`: one `.tar` object per dump. `dir`: Greenmask directory as-is (restorable with Greenmask's own S3 storage). `sql`: plain SQL script (`.sql.gz`), loadable with `psql`; needs `pg_restore` on the instance. |
+| `SQL_GZIP` | `true` | With `UPLOAD_FORMAT=sql`: gzip the script (`false` = plain `.sql`) |
 | `RETENTION` | `7` | Number of dumps kept in the prefix (`0` = keep all) |
 | `ATTR_KEEP` | `locale,is_temporary_admin,terms_and_conditions` | User attributes kept in clear (allow-list, comma-separated). All others are masked. |
 | `KEEP_EVENTS` | `false` | `true`: export user/admin events (IP, details and representations are masked) |
 | `GREENMASK_JOBS` | `2` | Parallel pg_dump jobs |
-| `PG_BIN_PATH` | directory of `pg_dump` in `PATH` | Location of `pg_dump` |
+| `PG_BIN_PATH` | directory of `pg_dump` in `PATH` | Location of `pg_dump` (and `pg_restore` for `UPLOAD_FORMAT=sql`) |
 | `GREENMASK_BIN` | from `PATH` / mise | Greenmask binary |
 | `WORK_DIR` | `$TMPDIR` or `/tmp` | Working directory (the dump is written here before upload) |
 | `LOG_LEVEL` | `info` | Greenmask log level (`debug`, `info`, `warn`) |
@@ -84,7 +85,14 @@ That application needs `CLEVER_TOKEN`, `CLEVER_SECRET` and `TASK_APP_ID`. `CC_RU
 ```
 s3://<bucket>/keycloak-anon/
 ├── keycloak-anon-20261217T030000Z-1797542979689.tar         # UPLOAD_FORMAT=tar
-└── keycloak-anon-20261218T030000Z-1797629381304/            # UPLOAD_FORMAT=dir
+├── keycloak-anon-20261218T030000Z-1797629381304/            # UPLOAD_FORMAT=dir
+└── keycloak-anon-20261219T030000Z-1797715781912.sql.gz      # UPLOAD_FORMAT=sql
+```
+
+A `.sql.gz` dump loads into an **empty** database (it does not contain `CREATE SCHEMA public`, nor owners or grants):
+
+```bash
+gunzip -c keycloak-anon-….sql.gz | psql -v ON_ERROR_STOP=1 "$DEV_URI"
 ```
 
 Names start with a UTC timestamp. Retention keeps the `RETENTION` most recent ones.
